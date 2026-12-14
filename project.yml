@@ -1,0 +1,23 @@
+name: SnowDay
+options:
+  bundleIdPrefix: com.snowday
+  deploymentTarget:
+    iOS: "26.0"
+targets:
+  SnowDay:
+    type: application
+    platform: iOS
+    sources: [SnowDay]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.snowday.app
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: SnowDay/Info.plist
+      properties:
+        CFBundleDisplayName: Snow Day
+        NSAlarmKitUsageDescription: "Snow Day sets your wake-up alarm and cancels it on snow days."
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [snowday.refresh]
+        UILaunchScreen: {}
