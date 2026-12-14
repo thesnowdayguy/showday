@@ -13,11 +13,12 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.snowday.app
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: SnowDay/Info.plist
       properties:
-        CFBundleDisplayName: Snow Day
+        CFBundleDisplayName: Turnbies Snow Day Alarm
         NSAlarmKitUsageDescription: "Snow Day sets your wake-up alarm and cancels it on snow days."
-        UIBackgroundModes: [fetch]
+        UIBackgroundModes: [fetch, audio]
         BGTaskSchedulerPermittedIdentifiers: [snowday.refresh]
         UILaunchScreen: {}

@@ -3,6 +3,7 @@ import AlarmKit
 import AppIntents
 import BackgroundTasks
 import WebKit
+import AVFoundation
 
 struct SnowMeta: AlarmMetadata {}
 struct Entry: Codable { var id: UUID; var date: Date; var title: String }
@@ -146,7 +147,12 @@ enum Checker {
     }
 }
 
+enum Checking { @MainActor static var busy = false }
+
 @MainActor func runCheck() async -> String {
+    if Checking.busy { return "Already checking…" }
+    Checking.busy = true
+    defer { Checking.busy = false }
     var c = Store.config
     guard !c.school.isEmpty else { return "Fill in your school first." }
     try? await Alarms.fill(&c, rebuild: false)
@@ -194,35 +200,104 @@ struct SnowShortcuts: AppShortcutsProvider {
     }
 }
 
+// Keeps the app awake overnight with silent audio so it can scan for closures before the alarm.
+@MainActor final class Overnight {
+    static let shared = Overnight()
+    var onResult: ((String) -> Void)?
+    private var player: AVAudioPlayer?
+    private var started = false
+    func start() {
+        guard !started else { return }
+        started = true
+        Task { await loop() }
+    }
+    private static func silence() -> Data {
+        let rate: UInt32 = 8000
+        var d = Data()
+        func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+        func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+        d.append(Data("RIFF".utf8)); u32(36 + rate * 2); d.append(Data("WAVE".utf8))
+        d.append(Data("fmt ".utf8)); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
+        d.append(Data("data".utf8)); u32(rate * 2); d.append(Data(count: Int(rate) * 2))
+        return d
+    }
+    private func keepAlive() {
+        if player == nil {
+            try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
+            player = try? AVAudioPlayer(data: Overnight.silence())
+            player?.numberOfLoops = -1
+        }
+        try? AVAudioSession.sharedInstance().setActive(true)
+        if player?.isPlaying != true { player?.play() }
+    }
+    private func loop() async {
+        var last = Date.distantPast
+        while true {
+            let c = Store.config
+            let on = UserDefaults.standard.object(forKey: "overnight") as? Bool ?? true
+            if on && !c.school.isEmpty {
+                keepAlive()
+                let left = Alarms.nextWake(c, after: Date()).timeIntervalSinceNow
+                if left < 90 * 60 && left > 120 && Date().timeIntervalSince(last) > 290 {
+                    last = Date()
+                    onResult?(await runCheck())
+                }
+            } else { player?.stop() }
+            try? await Task.sleep(for: .seconds(30))
+        }
+    }
+}
+
 @main struct SnowDayApp: App {
     init() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: "snowday.refresh", using: nil) { task in
             Task { _ = await runCheck(); await scheduleRefresh(); task.setTaskCompleted(success: true) }
         }
     }
-    var body: some Scene { WindowGroup { ContentView() } }
+    var body: some Scene { WindowGroup { ContentView().task { Overnight.shared.start() } } }
 }
 
 struct ContentView: View {
     @State private var c = Store.config
-    @State private var status = "Fill in your details, then tap Save."
+    @State private var status = "Fill in your details and tap Save."
+    @AppStorage("overnight") private var overnight = true
     @Environment(\.scenePhase) private var phase
+
     private var wake: Binding<Date> {
         Binding(get: { Calendar.current.date(from: DateComponents(hour: c.hour, minute: c.minute))! },
                 set: { let d = Calendar.current.dateComponents([.hour, .minute], from: $0); c.hour = d.hour!; c.minute = d.minute! })
     }
+    private var fieldsKey: String { "\(c.school)|\(c.city)|\(c.bus)|\(c.url)|\(c.hour)|\(c.minute)" }
+    private func saveFields() {
+        var s = Store.config
+        s.school = c.school; s.city = c.city; s.bus = c.bus; s.url = c.url; s.hour = c.hour; s.minute = c.minute
+        Store.config = s
+    }
+    private func field(_ icon: String, _ title: String, _ text: Binding<String>) -> some View {
+        HStack(spacing: 10) { Image(systemName: icon).foregroundStyle(.blue).frame(width: 24); TextField(title, text: text) }
+    }
+    private func head(_ t: String) -> some View { Text(t).foregroundStyle(.white.opacity(0.9)) }
+
     var body: some View {
         NavigationStack {
             Form {
-                Section("Your school") {
-                    TextField("School name (as on the website)", text: $c.school)
-                    TextField("City", text: $c.city)
-                    TextField("Bus number", text: $c.bus)
-                    TextField("Cancellations website (needed)", text: $c.url)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Section {
+                    VStack(spacing: 6) {
+                        Image(systemName: "snowflake").font(.system(size: 46, weight: .semibold)).foregroundStyle(.white)
+                        Text("Turnbies Snow Day Alarm").font(.title2.bold()).foregroundStyle(.white).multilineTextAlignment(.center)
+                        Text("Sleeps in on snow days. Wakes you for school.").font(.footnote).foregroundStyle(.white.opacity(0.85))
+                    }.frame(maxWidth: .infinity).listRowBackground(Color.clear)
                 }
-                Section("Alarm") {
+                Section {
+                    field("building.columns", "School name (as on the website)", $c.school)
+                    field("mappin.and.ellipse", "City", $c.city)
+                    field("bus", "Bus number", $c.bus)
+                    field("link", "Bus cancellations website", $c.url)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                } header: { head("YOUR SCHOOL") } footer: { Text("Saved automatically.").foregroundStyle(.white.opacity(0.8)) }
+                Section {
                     DatePicker("Wake up at", selection: wake, displayedComponents: .hourAndMinute)
+                    Toggle("Scan before my alarm", isOn: $overnight)
                     Button("Save & set alarms") {
                         Task {
                             var tmp = c
@@ -233,21 +308,24 @@ struct ContentView: View {
                             } catch { status = "Couldn't set alarm: \(error.localizedDescription)" }
                         }
                     }
-                    Button("Check for a snow day now") { Task { Store.config = c; status = "Checking…"; status = await runCheck(); c = Store.config } }
+                    Button("Check for a snow day now") { Task { saveFields(); status = "Checking…"; status = await runCheck(); c = Store.config } }
                     Button("Show what the app reads on the website") {
                         Task { status = "Loading…"; let t = await Checker.pageText(c); status = t.isEmpty ? "Couldn't load the page." : String(t.prefix(600)) }
                     }
+                } header: { head("ALARM") } footer: {
+                    Text("With scanning on, the app checks every 5 minutes from 90 minutes before your alarm. If it finds a closure, the alarm is cancelled. Don't swipe the app away at night.").foregroundStyle(.white.opacity(0.8))
                 }
-                Section("Status") { Text(status) }
-                Section("Make it reliable") {
-                    Text("iOS may skip background checks. In the Shortcuts app: Automation → New → Time of Day (about 1 hour before your alarm, weekdays, Run Immediately) → add the action “Check for a snow day” from Snow Day. If the app can't be sure, your alarm still rings and says it isn't sure.").font(.footnote)
-                }
+                Section { Text(status).font(.callout) } header: { head("STATUS") }
             }
-            .navigationTitle("Snow Day ❄️")
+            .scrollContentBackground(.hidden)
+            .background(LinearGradient(colors: [Color(red: 0.08, green: 0.14, blue: 0.40), Color(red: 0.36, green: 0.69, blue: 0.99)], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
         }
+        .onChange(of: fieldsKey) { _, _ in saveFields() }
         .onChange(of: phase) { _, p in
             if p == .background { scheduleRefresh() }
             if p == .active, !c.school.isEmpty { Task { status = await runCheck(); c = Store.config } }
         }
+        .onAppear { Overnight.shared.onResult = { r in status = r; c = Store.config } }
     }
 }
