@@ -1,0 +1,25 @@
+name: Build IPA
+on: [workflow_dispatch, push]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use newest Xcode 26
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+      - run: brew install xcodegen && xcodegen
+      - name: Build
+        shell: bash
+        run: |
+          xcodebuild -project SnowDay.xcodeproj -scheme SnowDay -sdk iphoneos -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee build.log
+          mkdir Payload && cp -R build/Build/Products/Release-iphoneos/SnowDay.app Payload/
+          zip -qr SnowDay.ipa Payload
+      - name: Show errors
+        if: failure()
+        run: grep -E "error:" build.log | sort -u | head -25 | sed 's/^/::error::/' || true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "build-${{ github.run_number }}" SnowDay.ipa --title "Build ${{ github.run_number }}" --notes "Snow Day IPA" --repo "${{ github.repository }}"
